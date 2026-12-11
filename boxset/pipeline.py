@@ -590,6 +590,49 @@ def _made(coll, media, clip: str) -> dict:
     return {"audio": [["ac3", channels, lang]], "subs": []}
 
 
+def _seconds_of(path: str) -> float | None:
+    try:
+        out = subprocess.run([probe.need("ffprobe"), "-v", "error", "-show_entries", "format=duration",
+                              "-of", "csv=p=0", path], capture_output=True, text=True, timeout=60)
+        return float(out.stdout.strip())
+    except Exception:
+        return None
+
+
+def _is_video(path: str) -> bool:
+    from bdmvkit import encode
+    try:
+        return encode.is_video(path)
+    except Exception:
+        return False
+
+
+def _menu_length(background: str, music: str | None, loop_seconds, stage: str, menu_id: str):
+    """(background, seconds) for a menu's clip. Left alone, bdmvkit makes a menu with
+    a video background as long as the video, which cut the music off and started
+    it again after a short background loop. With music, the menu lasts as long as
+    the music (or the theme's loop_seconds), and a shorter background video is
+    played over and over to fill it."""
+    seconds = float(loop_seconds) if loop_seconds else None
+    if not music:
+        return background, seconds
+    if seconds is None:
+        seconds = _seconds_of(music)
+    if not seconds or not _is_video(background):
+        return background, seconds
+    video = _seconds_of(background)
+    if not video or video >= seconds - 0.05:
+        return background, seconds
+    looped = os.path.join(stage, f"menu_{menu_id}_background{os.path.splitext(background)[1] or '.mp4'}")
+    base = [probe.need("ffmpeg"), "-v", "error", "-y", "-stream_loop", "-1", "-i", background,
+            "-t", f"{seconds + 1:.3f}", "-an"]
+    for codec in (["-c:v", "copy"], ["-c:v", "libx264", "-crf", "12", "-preset", "fast"]):
+        r = subprocess.run(base + codec + [looped], capture_output=True, text=True)
+        if r.returncode == 0 and (_seconds_of(looped) or 0) >= seconds - 0.5:
+            return looped, seconds
+    return background, seconds          # couldn't loop it: the old behaviour, not a failed build
+
+
 def assemble(coll, media, manifest, clips, job: Job, fast=False) -> dict:
     from bdmvkit import Disc, MenuButton
     from bdmvkit.errors import BdmvError
@@ -644,10 +687,12 @@ def assemble(coll, media, manifest, clips, job: Job, fast=False) -> dict:
     p = lambda rel: os.path.join(coll.build, rel) if rel else None
     for mn in manifest["menus"]:
         job.check()
+        background, seconds = _menu_length(p(mn["background"]), p(mn.get("music")), mn.get("loop_seconds"),
+                                           stage, mn["id"])
         buttons = [MenuButton(b["id"], b["x"], b["y"], selected=p(b["selected"]), activated=p(b["activated"]),
                               normal=p(b["normal"]), action=b["action"], nav=b["nav"], auto=bool(b.get("auto")))
                    for b in mn["buttons"]]
-        disc.add_menu(mn["id"], p(mn["background"]), buttons, fps=menu_fps,
+        disc.add_menu(mn["id"], background, buttons, fps=menu_fps, seconds=seconds,
                       default=mn["default_button"], music=p(mn.get("music")))
     try:
         result = disc.write(out, move=True, play_all=False, fast=fast)
