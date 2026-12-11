@@ -475,6 +475,37 @@ def _tidy_clips(coll, media):
                 pass
 
 
+def film_needs(coll, ms, recipes, job: Job | None = None) -> list[list[float]]:
+    """Each film's sample bitrates at the disc's settings: measured once and kept
+    (estimate.Cache, shared with the app, which usually measured them already), so
+    the disc can be filled as far as it will go. A film that can't be measured
+    falls back to a guess from its file."""
+    crf = encoders.crf_for(coll.save_space)
+    sizes = estimate.Cache(estimate.default_cache_path())
+    gpu = encoders.detect_gpu() if coll.speed == "gpu" else None
+    out = []
+    for m, r in zip(ms, recipes):
+        if r.copy_video:
+            out.append([m.video_kbps])
+            continue
+        on_gpu = encoders.uses_gpu(coll.speed, gpu, DISC_FPS[m.fps])
+        preset = "medium" if on_gpu else encoders.x264_preset(coll.speed)   # as the app measures
+        rates = sizes.get(m.path, crf, preset)
+        if not rates:
+            if job:
+                job.check()
+                job.log(f"Measuring {os.path.basename(m.path)} to fit the disc")
+            rates = estimate.measure(m, job._cancel if job else None, crf, preset)
+            if rates:
+                sizes.put(m.path, rates, crf, preset)
+            else:
+                rates = estimate.guess(m, crf)
+        if on_gpu:
+            rates = [x * encoders.GPU_FACTOR for x in rates]      # a graphics card needs more for the same look
+        out.append(rates)
+    return out
+
+
 def film_recipes(coll, media, plan) -> dict:
     return {f.number: tracks.recipe(coll, media[f.number], plan.video_kbps) for f in coll.films}
 
@@ -769,9 +800,19 @@ def _run(collection_path: str, job: Job, menus_only=False, skip_encode=False, fa
     if problems:
         raise RuntimeError("\n".join(f"Film {n}: {msg}" for n, msg in problems))
     # the limit allows for each film's sound: more tracks leave a little less for the picture
-    plan = budget.plan(coll.disc_size, [media[f.number].duration for f in coll.films], coll.audio_kbps,
-                       film_audio=[tracks.planned_audio_kbps(coll, media[f.number]) for f in coll.films])
-    recipes = film_recipes(coll, media, plan)
+    ms = [media[f.number] for f in coll.films]
+    durations = [m.duration for m in ms]
+    planned = [tracks.planned_audio_kbps(coll, m) for m in ms]
+    floor = budget.video_limit(coll.disc_size, durations, coll.audio_kbps, planned)
+    recipes = {f.number: tracks.recipe(coll, m, floor) for f, m in zip(coll.films, ms)}
+    # what each film really needs, so the limit can rise to use the whole disc
+    needs = None if fast else film_needs(coll, ms, [recipes[f.number] for f in coll.films], job)
+    plan = budget.plan(coll.disc_size, durations, coll.audio_kbps, needs,
+                       [recipes[f.number].audio_kbps for f in coll.films], planned)
+    if plan.video_kbps > floor:
+        job.log(f"Films can use up to {plan.video_kbps / 1000:.1f} Mbps "
+                + ("(as much as they need: full quality)" if plan.limited < 0.1 else
+                   f"(the most this disc allows; the busiest {plan.limited:.0%} of scenes are held back a little)"))
     job.emit({"type": "plan", "video_kbps": plan.video_kbps, "estimated_bytes": plan.estimated_bytes,
               "capacity": plan.capacity, "warning": plan.warning})
     if plan.warning:
