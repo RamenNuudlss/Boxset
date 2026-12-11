@@ -128,7 +128,11 @@ def test_display_sets_are_well_formed(tmp_path):
             assert int.from_bytes(seg[1:3], "big") == len(seg) - 3 and len(seg) <= popup.MAX_SEGMENT + 3
     states = [segs[0][10] for _, segs in sets]                   # composition state of each
     assert states[0] == popup.EPOCH_START and popup.ACQUISITION_POINT in states
-    assert states.count(popup.EPOCH_START) == len(pop.frames)
+    assert states.count(popup.EPOCH_START) == 1                  # one epoch for the whole film
+    numbers = [int.from_bytes(segs[0][8:10], "big") for _, segs in sets]
+    assert numbers == sorted(numbers) and numbers[-1] == len(pop.frames) - 1   # repeats keep their frame's number
+    versions = [segs[0][31] for _, segs in sets]
+    assert versions == numbers                                   # the page's version follows its look
 
 
 def test_segments_become_whole_packets():

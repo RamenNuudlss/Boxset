@@ -293,9 +293,11 @@ def _object(oid: int, w: int, h: int, coded: bytes) -> list[bytes]:
     return out
 
 
-def display_set(data: dict, frame: dict, commands: dict, rate_code: int, number: int, state: int) -> list[bytes]:
+def display_set(data: dict, frame: dict, commands: dict, rate_code: int, number: int, state: int,
+                version: int = 0) -> list[bytes]:
     """One frame of a pop-up as the segments a player reads: the composition (its
-    buttons, where the arrow keys go, what OK does), the palette, the pictures."""
+    buttons, where the arrow keys go, what OK does), the palette, the pictures.
+    `version` is the page's version: it goes up whenever the page looks different."""
     from bdmvkit import pgs
     buttons = frame["buttons"]
     ids = {b["id"]: k for k, b in enumerate(buttons)}
@@ -320,7 +322,7 @@ def display_set(data: dict, frame: dict, commands: dict, rate_code: int, number:
         button += struct.pack(">BHH", 0xFF, s, s)              # activated: the same picture
         button += struct.pack(">H", len(cmds)) + b"".join(cmds)
         body += struct.pack(">HB", k, 1) + button              # each button its own group
-    page = struct.pack(">BB", 0, 0) + bytes(8)                 # page 0; nothing prohibited
+    page = struct.pack(">BB", 0, version & 0xFF) + bytes(8)    # page 0; nothing prohibited
     page += bytes(4)                                           # no in or out effects
     page += struct.pack(">BHHBB", 0, ids[frame["default"]], NO_OBJECT, 0, len(buttons)) + body
     comp = bytes([0x40]) + bytes(10)                           # in the film's stream; a pop-up; no time-outs
@@ -345,24 +347,29 @@ def schedule(data: dict, commands: dict, rate_code: int, tempo: float = 1.0,
              clip_seconds: float | None = None):
     """When each display set goes into the film, in order: (seconds into the
     clip, its segments). Each frame at its moment, and again every few seconds
-    until the next, so a player that has just jumped here picks it up."""
+    until the next, so a player that has just jumped here picks it up.
+
+    The whole film is one epoch: the first frame starts it, and every later frame
+    is an acquisition point with the next composition number (a new look for the
+    same pop-up). A repeat keeps its frame's number, which tells a player that
+    already has it that nothing changed. Starting a new epoch every frame, or
+    giving every repeat a new number, makes players treat the pop-up as a new
+    menu each time, and some (the PS5) then won't close it."""
     end = clip_seconds if clip_seconds is not None else data["duration"] * tempo
     frames = data["frames"]
-    number = 0
     for i, frame in enumerate(frames):
         start = frame["t"] * tempo
         stop = frames[i + 1]["t"] * tempo if i + 1 < len(frames) else end
-        first = display_set(data, frame, commands, rate_code, number, EPOCH_START)
+        number = i & 0xFFFF
+        first = display_set(data, frame, commands, rate_code, number,
+                            EPOCH_START if i == 0 else ACQUISITION_POINT, version=i)
         yield start, first
-        number += 1
         size = sum(len(seg) for seg in first)
         every = max(REPEAT_SECONDS, size * 8 / (REPEAT_KBPS * 1000))
+        again = [first[0][:8] + struct.pack(">HB", number, ACQUISITION_POINT) + first[0][11:]] + first[1:]
         t = start + every
         while t < stop - MIN_FRAME_GAP:
-            # the same again, marked as a repeat: a player already showing it carries on
-            again = [first[0][:8] + struct.pack(">HB", number & 0xFFFF, ACQUISITION_POINT) + first[0][11:]]
-            yield t, again + first[1:]
-            number += 1
+            yield t, again
             t += every
 
 

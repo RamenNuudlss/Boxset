@@ -655,6 +655,14 @@ def assemble(coll, media, manifest, clips, job: Job, fast=False) -> dict:
         raise RuntimeError(f"Writing the disc failed: {e}")
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+    from . import discinfo
+    first = next((mn for mn in manifest["menus"] if mn["id"] == manifest["start"]), None) or \
+        (manifest["menus"][0] if manifest["menus"] else None)
+    name = " ".join(s for s in (coll.title_small, coll.title_big) if s).strip() or coll.label
+    try:
+        discinfo.write(out, name, p(first["background"]) if first else None)
+    except Exception as e:                       # a missing name never spoils a disc
+        job.log(f"Couldn't write the disc's name for players' home screens: {e}", "warn")
     size = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(out) for f in fs)
     job.stage("assemble", "done", "Disc structure written")
     return {"folder": out, "bytes": size, "titles": result["titles"], "menus": result["menus"],
