@@ -294,3 +294,35 @@ def test_update_runs_the_installer_quietly_and_reopens():
     assert cmd[0].endswith("BoxsetSetup-0.3.1.exe")
     assert {"/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/CLOSEAPPLICATIONS", "/RELAUNCH=1"} <= set(cmd)
     assert not updates.can_install() or os.name == "nt"                  # never from source / off Windows
+
+
+# ------------------------------------------------------------------ filling the disc
+def test_limit_rises_to_full_quality_when_the_disc_has_room():
+    from boxset import budget
+    hours = [5600.0, 6000.0, 5600.0]                 # about 4 hr 46 min, like three films on a BD-25
+    floor = budget.video_limit("BD-25", hours, 448)
+    # most scenes need 6 Mbps, a few busy ones 14: the even share would squeeze those
+    needs = [[6000] * 9 + [14000]] * 3
+    even = budget.plan("BD-25", hours, 448, needs, fill=False)
+    assert even.video_kbps == floor and even.limited > 0.05
+    p = budget.plan("BD-25", hours, 448, needs)
+    assert p.video_kbps >= 14000 and p.limited == 0          # nothing held back: full quality
+    assert p.estimated_bytes <= p.capacity * (1 - budget.FILL_HEADROOM)
+
+
+def test_limit_fills_the_disc_when_full_quality_doesnt_fit():
+    from boxset import budget
+    hours = [5600.0, 6000.0, 5600.0]
+    needs = [[9000] * 5 + [25000] * 5] * 3          # far too much for a BD-25
+    floor = budget.video_limit("BD-25", hours, 448)
+    p = budget.plan("BD-25", hours, 448, needs)
+    assert floor <= p.video_kbps < 25000 and 0 < p.limited < 1   # only the busiest scenes give way
+    assert p.estimated_bytes <= p.capacity * (1 - budget.FILL_HEADROOM)
+    assert budget.plan("BD-25", hours, 448, needs).estimated_bytes > budget.plan(
+        "BD-25", hours, 448, needs, fill=False).estimated_bytes                      # more of the disc used
+
+
+def test_unknown_needs_keep_the_even_share():
+    from boxset import budget
+    hours = [5600.0, 6000.0]
+    assert budget.plan("BD-25", hours, 448).video_kbps == budget.video_limit("BD-25", hours, 448)
